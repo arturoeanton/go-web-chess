@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Go-Web-Chess | Fiber v3 + Minimax</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --light-sq: #ebecd0;
+      --dark-sq: #739552;
+      --highlight: rgba(255, 255, 51, 0.55);
+      --selected: rgba(20, 85, 30, 0.55);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: var(--bg); color: var(--text); min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
+    .layout { display: grid; grid-template-columns: 28px 520px 340px; gap: 20px; align-items: start; }
+    @media (max-width: 940px) { .layout { grid-template-columns: 24px 90vw; } .sidebar { grid-column: 1 / -1; } }
+
+    /* Barra de evaluación vertical */
+    .eval-bar { width: 28px; height: 520px; background: #1e1e1e; border-radius: 6px; overflow: hidden; display: flex; flex-direction: column; border: 1px solid #334155; }
+    .eval-black { background: #262421; transition: height 0.35s ease; width: 100%; }
+    .eval-white { background: #f1f5f9; flex: 1; width: 100%; }
+
+    /* Tablero 8x8 */
+    .board { width: 520px; height: 520px; display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr); border-radius: 8px; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.5); user-select: none; }
+    .sq { position: relative; display: flex; align-items: center; justify-content: center; font-size: 46px; cursor: pointer; }
+    .sq.light { background: var(--light-sq); color: #1e293b; }
+    .sq.dark { background: var(--dark-sq); color: #f8fafc; }
+    .sq.last-move { background-image: linear-gradient(var(--highlight), var(--highlight)); }
+    .sq.selected { background-image: linear-gradient(var(--selected), var(--selected)); }
+    .piece { line-height: 1; filter: drop-shadow(0 2px 2px rgba(0,0,0,0.35)); cursor: grab; z-index: 2; }
+    .piece.white-piece { color: #ffffff; text-shadow: 0 0 2px #000, 0 1px 3px rgba(0,0,0,0.8); }
+    .piece.black-piece { color: #111827; text-shadow: 0 0 1px rgba(255,255,255,0.4); }
+
+    /* Indicador de casilla legal */
+    .dot { width: 18px; height: 18px; border-radius: 50%; background: rgba(0, 0, 0, 0.22); z-index: 1; pointer-events: none; }
+    .ring { position: absolute; inset: 4px; border: 5px solid rgba(0, 0, 0, 0.22); border-radius: 50%; pointer-events: none; }
+    .coord-file { position: absolute; bottom: 2px; right: 4px; font-size: 10px; font-weight: 700; opacity: 0.75; pointer-events: none; }
+    .coord-rank { position: absolute; top: 2px; left: 4px; font-size: 10px; font-weight: 700; opacity: 0.75; pointer-events: none; }
+
+    /* Panel lateral */
+    .sidebar { background: var(--panel); border-radius: 10px; padding: 18px; display: flex; flex-direction: column; gap: 14px; border: 1px solid #334155; height: 520px; }
+    .status-badge { padding: 10px 12px; border-radius: 8px; background: #0f172a; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+    .thinking { color: var(--accent); font-size: 13px; animation: pulse 1s infinite; }
+    @keyframes pulse { 50% { opacity: 0.4; } }
+
+    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 13px; }
+    .stat-box { background: #0f172a; padding: 8px 10px; border-radius: 6px; }
+    .stat-label { color: var(--muted); font-size: 11px; display: block; }
+    .stat-val { font-weight: 700; font-variant-numeric: tabular-nums; }
+
+    .moves-box { flex: 1; background: #0f172a; border-radius: 6px; padding: 10px; overflow-y: auto; font-family: ui-monospace, monospace; font-size: 13px; line-height: 1.6; color: #e2e8f0; }
+    .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    button, select { background: #334155; color: var(--text); border: 1px solid #475569; padding: 9px 12px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 13px; }
+    button:hover { background: #475569; }
+    button.primary { background: #0284c7; border-color: #0369a1; }
+    button.primary:hover { background: #0369a1; }
+
+    /* Modal de coronación */
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.65); display: none; align-items: center; justify-content: center; z-index: 50; }
+    .modal { background: var(--panel); padding: 18px; border-radius: 10px; text-align: center; border: 1px solid #475569; }
+    .promo-choices { display: flex; gap: 10px; margin-top: 12px; }
+    .promo-btn { font-size: 36px; padding: 8px 14px; }
+  </style>
+</head>
+<body>
+
+<div class="layout">
+  <div class="eval-bar" title="Barra de Evaluación">
+    <div id="evalBlack" class="eval-black" style="height: 50%"></div>
+    <div class="eval-white"></div>
+  </div>
+
+  <div id="board" class="board"></div>
+
+  <div class="sidebar">
+    <div class="status-badge">
+      <span id="statusText">Cargando...</span>
+      <span id="thinkingIndicator" class="thinking" style="display:none">🤖 Pensando...</span>
+    </div>
+
+    <div class="stats">
+      <div class="stat-box"><span class="stat-label">Evaluación</span><span id="evalText" class="stat-val">0.00</span></div>
+      <div class="stat-box"><span class="stat-label">Nodos explorados</span><span id="nodesText" class="stat-val">0</span></div>
+      <div class="stat-box"><span class="stat-label">Tiempo Bot</span><span id="timeText" class="stat-val">0 ms</span></div>
+      <div class="stat-box"><span class="stat-label">Velocidad (M5)</span><span id="npsText" class="stat-val">0 NPS</span></div>
+    </div>
+
+    <div id="pgnBox" class="moves-box"></div>
+
+    <div class="controls">
+      <select id="colorSelect">
+        <option value="white">Jugar Blancas</option>
+        <option value="black">Jugar Negras</option>
+      </select>
+      <select id="depthSelect" onchange="changeDepth(this.value)">
+        <option value="2">Depth 2 (Rápido)</option>
+        <option value="3">Depth 3 (Táctico)</option>
+        <option value="4" selected>Depth 4 (Club)</option>
+        <option value="5">Depth 5 (Fuerte)</option>
+        <option value="6">Depth 6 (Pesado)</option>
+      </select>
+      <button onclick="undoMove()">↩️ Deshacer</button>
+      <button class="primary" onclick="newGame()">♟️ Nueva Partida</button>
+    </div>
+  </div>
+</div>
+
+<div id="promoModal" class="modal-backdrop">
+  <div class="modal">
+    <div>Elegí pieza de coronación:</div>
+    <div class="promo-choices">
+      <button class="promo-btn" onclick="confirmPromo('q')">♕</button>
+      <button class="promo-btn" onclick="confirmPromo('n')">♘</button>
+      <button class="promo-btn" onclick="confirmPromo('r')">♖</button>
+      <button class="promo-btn" onclick="confirmPromo('b')">♗</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const ICONS = {
+    K: '♚', Q: '♛', R: '♜', B: '♝', N: '♞', P: '♟',
+    k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟'
+  };
+
+  let state = null;
+  let selectedSq = null;
+  let pendingPromo = null;
+  let botBusy = false;
+
+  async function api(path, body = null) {
+    const opts = { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json' } };
+    if (body) opts.body = JSON.stringify(body);
+    const res = await fetch('/api' + path, opts);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Request error');
+    return data;
+  }
+
+  function parseFENBoard(fen) {
+    const map = {};
+    const rows = fen.split(' ')[0].split('/');
+    for (let r = 0; r < 8; r++) {
+      const rank = 8 - r;
+      let col = 0;
+      for (const ch of rows[r]) {
+        if (ch >= '1' && ch <= '8') {
+          col += parseInt(ch, 10);
+        } else {
+          const sq = String.fromCharCode(97 + col) + rank;
+          map[sq] = ch;
+          col++;
+        }
+      }
+    }
+    return map;
+  }
+
+  function render() {
+    if (!state) return;
+    const boardEl = document.getElementById('board');
+    boardEl.innerHTML = '';
+
+    const pieces = parseFENBoard(state.fen);
+    const flip = state.humanColor === 'black';
+    const legalTargets = (selectedSq && state.legalMoves[selectedSq]) ? state.legalMoves[selectedSq] : [];
+    const lastFrom = state.lastMove ? state.lastMove.slice(0, 2) : '';
+    const lastTo = state.lastMove ? state.lastMove.slice(2, 4) : '';
+
+    for (let i = 0; i < 64; i++) {
+      const visualRow = Math.floor(i / 8);
+      const visualCol = i % 8;
+      const rank = flip ? (visualRow + 1) : (8 - visualRow);
+      const fileIdx = flip ? (7 - visualCol) : visualCol;
+      const file = String.fromCharCode(97 + fileIdx);
+      const sq = file + rank;
+
+      const isLight = (fileIdx + rank) % 2 !== 0;
+      const cell = document.createElement('div');
+      cell.className = 'sq ' + (isLight ? 'light' : 'dark');
+      if (sq === lastFrom || sq === lastTo) cell.classList.add('last-move');
+      if (sq === selectedSq) cell.classList.add('selected');
+
+      cell.onclick = () => onSquareClick(sq, pieces);
+      cell.ondragover = (e) => e.preventDefault();
+      cell.ondrop = (e) => {
+        e.preventDefault();
+        const from = e.dataTransfer.getData('text/plain');
+        if (from && from !== sq) tryMove(from, sq, pieces);
+      };
+
+      const ch = pieces[sq];
+      if (ch) {
+        const span = document.createElement('span');
+        const isWhitePiece = ch === ch.toUpperCase();
+        span.className = 'piece ' + (isWhitePiece ? 'white-piece' : 'black-piece');
+        span.textContent = ICONS[ch];
+        span.draggable = !botBusy && state.turn === state.humanColor;
+        span.ondragstart = (e) => {
+          selectedSq = sq;
+          e.dataTransfer.setData('text/plain', sq);
+        };
+        cell.appendChild(span);
+      }
+
+      if (legalTargets.includes(sq)) {
+        const marker = document.createElement('div');
+        marker.className = ch ? 'ring' : 'dot';
+        cell.appendChild(marker);
+      }
+
+      if (visualCol === 0) {
+        const rk = document.createElement('span');
+        rk.className = 'coord-rank';
+        rk.textContent = rank;
+        cell.appendChild(rk);
+      }
+      if (visualRow === 7) {
+        const fl = document.createElement('span');
+        fl.className = 'coord-file';
+        fl.textContent = file;
+        cell.appendChild(fl);
+      }
+
+      boardEl.appendChild(cell);
+    }
+
+    // Actualizar textos y métricas
+    const statusLabels = {
+      active: `Turno: ${state.turn === 'white' ? 'Blancas' : 'Negras'}`,
+      check: `⚠️ ¡JAQUE a ${state.turn === 'white' ? 'Blancas' : 'Negras'}!`,
+      checkmate: `🏆 ¡JAQUE MATE!`,
+      stalemate: `🤝 Tablas por Ahogado`,
+      draw: `🤝 Tablas FIDE`
+    };
+    document.getElementById('statusText').textContent = statusLabels[state.status] || state.status;
+    document.getElementById('pgnBox').textContent = state.pgn;
+    document.getElementById('nodesText').textContent = state.nodes.toLocaleString();
+    document.getElementById('timeText').textContent = state.timeMs + ' ms';
+    document.getElementById('npsText').textContent = state.nps.toLocaleString() + ' /s';
+
+    // Evaluación y barra visual
+    const cp = state.evalCp;
+    let evalStr = (cp / 100).toFixed(2);
+    if (cp > 90000) evalStr = '+Mate';
+    else if (cp < -90000) evalStr = '-Mate';
+    else if (cp > 0) evalStr = '+' + evalStr;
+    document.getElementById('evalText').textContent = evalStr;
+
+    const clamped = Math.max(-1000, Math.min(1000, cp));
+    const blackPct = 50 - (clamped / 20);
+    document.getElementById('evalBlack').style.height = blackPct + '%';
+  }
+
+  function onSquareClick(sq, pieces) {
+    if (botBusy || state.turn !== state.humanColor) return;
+
+    if (selectedSq && (state.legalMoves[selectedSq] || []).includes(sq)) {
+      tryMove(selectedSq, sq, pieces);
+      return;
+    }
+
+    if (state.legalMoves[sq]) {
+      selectedSq = (selectedSq === sq) ? null : sq;
+    } else {
+      selectedSq = null;
+    }
+    render();
+  }
+
+  async function tryMove(from, to, pieces) {
+    const legals = state.legalMoves[from] || [];
+    if (!legals.includes(to)) {
+      selectedSq = null;
+      render();
+      return;
+    }
+
+    const piece = pieces[from];
+    const isPawn = piece && piece.toLowerCase() === 'p';
+    const isPromoRank = to[1] === '8' || to[1] === '1';
+
+    if (isPawn && isPromoRank) {
+      pendingPromo = { from, to };
+      document.getElementById('promoModal').style.display = 'flex';
+      return;
+    }
+
+    await submitHumanMove(from + to);
+  }
+
+  async function confirmPromo(letter) {
+    document.getElementById('promoModal').style.display = 'none';
+    if (!pendingPromo) return;
+    const uci = pendingPromo.from + pendingPromo.to + letter;
+    pendingPromo = null;
+    await submitHumanMove(uci);
+  }
+
+  async function submitHumanMove(uci) {
+    try {
+      selectedSq = null;
+      state = await api('/move', { move: uci });
+      render();
+      await maybeTriggerBot();
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  async function maybeTriggerBot() {
+    const over = ['checkmate', 'stalemate', 'draw'].includes(state.status);
+    if (over || state.turn === state.humanColor) return;
+
+    botBusy = true;
+    document.getElementById('thinkingIndicator').style.display = 'inline';
+    render();
+
+    try {
+      state = await api('/engine-move', {});
+    } finally {
+      botBusy = false;
+      document.getElementById('thinkingIndicator').style.display = 'none';
+      render();
+    }
+  }
+
+  async function newGame() {
+    const color = document.getElementById('colorSelect').value;
+    const depth = parseInt(document.getElementById('depthSelect').value, 10);
+    selectedSq = null;
+    state = await api('/new', { color, depth });
+    render();
+    await maybeTriggerBot();
+  }
+
+  async function undoMove() {
+    if (botBusy) return;
+    selectedSq = null;
+    state = await api('/undo', {});
+    render();
+  }
+
+  async function changeDepth(val) {
+    state = await api('/depth', { depth: parseInt(val, 10) });
+    render();
+  }
+
+  (async function init() {
+    state = await api('/state');
+    render();
+    await maybeTriggerBot();
+  })();
+</script>
+</body>
+</html>
